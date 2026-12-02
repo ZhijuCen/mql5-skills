@@ -14,13 +14,18 @@ python scripts/mql5_helper.py init-ini Experts/MyEA.mq5 \
 # 2. Review the INI: Optimization=0 for a single test; =1 for Grid.
 # For Grid, also set start/step/stop and Y for the inputs to vary.
 python scripts/mql5_helper.py tester MyEA.XAUUSD.M15.ini \
-    [--stage-dir DIR] [-o OUTDIR] [--timeout 3600]
+    [-o OUTDIR] [--timestamp] [--timeout 3600]
 ```
 
+The INI is passed to MT5 **in place and unmodified**; its Windows path
+must be ABSOLUTE and SPACE-FREE (pitfall #2). A relative `Report=` value
+may contain subdirectories, which `tester` creates under the terminal
+working directory before launch (pitfall #1).
+
 `tester` has **no forward-testing option**. Setting `ForwardMode` in the
-INI is passed through to MT5, but the helper only locates and parses the
-backtest report; see §2.1 for what MT5 does and why automatic forward
-extraction is not supported.
+INI is passed through to MT5, but with `ForwardMode` ≠ 0 the helper warns
+up front that both phases will **not** arrive as two reports; see §2.1
+for what MT5 does and why automatic forward extraction is not supported.
 
 `tester` runs the install named by `MT5_BASE` **in place** — no runner
 directory is required, guessed, copied, or cloned (see pitfall #3).
@@ -67,23 +72,30 @@ WINE_DISK_ROOT="Z"   # Unix only: the drive letter mapping to /
 Single-test observations: 2026-09-03, MT5 build 6140, Wine 11.0,
 XAUUSD M15 2.4-year real-tick run ≈ 52–59 s.
 
-1. **Report working directory and format.** `[Tester] Report=<name>`
-   writes into the **terminal working directory** (install root with
-   `/portable`), NOT the process CWD, `MQL5\Files`, or the INI directory.
-   Single tests produce `.htm`/`.html` plus `.png`, `-hst.png`,
-   `-mfemae.png`, `-holding.png`; optimization produces SpreadsheetML
-   **`.xml`**, not HTML. `tester` searches for the appropriate format
-   newer than launch, prefers the `Report=` stem, then falls back to
+1. **Report working directory, subdirectories and format.**
+   `[Tester] Report=<name>` writes into the **terminal working
+   directory** (install root with `/portable`), NOT the process CWD,
+   `MQL5\Files`, or the INI directory. A relative value with
+   subdirectories (e.g. `Report=.\report\MyEA`) resolves against that
+   working directory and its deepest directory **must exist before
+   launch** — `tester` creates it. Single tests produce `.htm`/`.html`
+   plus `.png`, `-hst.png`, `-mfemae.png`, `-holding.png`; optimization
+   produces SpreadsheetML **`.xml`**, not HTML. `tester` searches the
+   resolved report directory for the appropriate format newer than
+   launch, prefers the `Report=` stem, then falls back to
    `ReportTester-*` / `ReportOptimizer-*`, and copies the artifacts to
-   `-o OUTDIR`; `--report-name` controls the report name. If the INI
-   enables `ForwardMode`, MT5 may write additional forward files that
-   `tester` does **not** collect — see §2.1.
+   `-o OUTDIR`. The collected copy keeps the INI's `Report=` name by
+   default; `--timestamp` appends the run timestamp to that copy (the
+   INI itself is not modified), renaming its PNGs too and retargeting
+   the HTML's `<img src>` references. If the INI enables `ForwardMode`,
+   MT5 may write additional forward files that `tester` does **not**
+   collect — see §2.1.
 2. **`/config:` path must be Windows-style ABSOLUTE and SPACE-FREE.**
    Spaces can fail even when shell-quoted; journal:
    `cannot load config "C:\...\runner-headless\.agents-s4.ini" at start`.
-   The terminal then boots as a plain GUI. `tester` stages an existing,
-   normalized INI via `--stage-dir` (default: Wine drive root derived
-   from `MT5_BASE`, e.g. `…/drive_c` → `C:\`) and rejects spaces.
+   The terminal then boots as a plain GUI. `tester` uses the original
+   INI directly (no staged/copied config) and rejects a path containing
+   spaces; move the INI to a space-free directory instead.
 3. **Single-instance lock.** The install named by `MT5_BASE` IS the
    runner: nothing is copied or cloned, so close any GUI terminal on
    that installation before a headless run. A second terminal on the
@@ -91,9 +103,12 @@ XAUUSD M15 2.4-year real-tick run ≈ 52–59 s.
    cause. The EA `.ex5` is used straight from `MQL5_DIR/Experts/`
    (`Expert=` resolved there by `tester`), so `deploy` before testing.
 4. **`UseLocal=1` is REQUIRED by this helper.** Without it the observed
-   run never spawned a local agent. `tester` forces it in the staged
-   copy and rejects explicit `UseLocal=0`. For local-only optimization,
-   also set `UseRemote=0` and `UseCloud=0` in the INI (no cloud charges).
+   run never spawned a local agent. The INI is used as-is, so `tester`
+   warns when the key is missing and rejects explicit `UseLocal=0`. For
+   local-only optimization, also set `UseRemote=0` and `UseCloud=0` in
+   the INI (no cloud charges). Likewise, missing `ReplaceReport`,
+   `ShutdownTerminal` or `Report` produces a warning (the helper no
+   longer forces them into a staged copy).
 5. **`[TesterInputs]` format is mandatory even for single runs.**
    Optimizable `input`: `name=value||start||step||stop||Y|N`;
    booleans/enums use step 0. `string` inputs and `sinput` (static
@@ -133,10 +148,12 @@ XAUUSD M15 2.4-year real-tick run ≈ 52–59 s.
    Config failure: `cannot load config`. Forward-enabled runs add
    `forward test from <date> to <date>` / `forward optimization finished`
    lines — see §2.1.
-8. **INI normalization.** The staged copy uses CRLF and forces
-   `UseLocal=1`, `ReplaceReport=1`, `ShutdownTerminal=1`, and `Report=`.
-   Explicit `Optimization`/`Model` values are preserved; missing ones
-   default to 0 to avoid inheriting the runner's previous mode.
+8. **INI is not modified.** `tester` reads the original INI and passes
+   that same path to `/config:` — it does not stage, normalize or rewrite
+   it (so it works with a UTF-16 export too). Every `[Tester]` key is
+   whatever the file says; missing `Optimization`/`Model` are treated as
+   `0`, and missing `UseLocal`/`ReplaceReport`/`ShutdownTerminal`/`Report`
+   are warned about before launch rather than patched.
 
 ## 2. `[Tester]` Optimization and Model enums
 
@@ -183,8 +200,9 @@ Model=1
 
 `tester` does **not** automate forward testing: it has no `--forward`
 flag, and when the INI carries `ForwardMode`/`ForwardDate` it treats the
-run as an ordinary test/optimization and collects only the backtest
-report. The notes below are what was observed on MT5 **build 6230**
+run as an ordinary test/optimization and collects a single report. With
+`ForwardMode` ≠ 0 it warns before launch that two-phase reports will not
+be delivered. The notes below are what was observed on MT5 **build 6230**
 (Wine 11.23), so a forward attempt can be judged before spending time on
 it.
 
@@ -207,15 +225,23 @@ ForwardMode=1
 
 ### Observed behaviour
 
-- **Single test (`Optimization=0`): both passes run, only the backtest
-  report is written.** The tester journal and `tester/cache/` show
+- **Single test (`Optimization=0`): both passes run, only one report is
+  written.** The tester journal and `tester/cache/` show
   `*.back.tst` + `*.forward.tst`, and the journal logs two passes, but
-  the only file saved is `NAME.htm` (backtest). There is no
-  `NAME.forward.htm` and no forward PNG set. `ReportTester-forward-<id>.html`
+  only one report file exists (`NAME.htm` when `Report=NAME`). There is
+  no `NAME.forward.htm` and no forward PNG set. `ReportTester-forward-<id>.html`
   only appears if the Forward tab was saved manually from the GUI — it
-  is not a CLI artifact.
+  is not a CLI artifact. Which phase the one report describes is **not
+  documented**; observed runs suggest the backtest phase, so treat it as
+  one phase only.
+- **`ForwardMode=4` single test, observed 2026-12-03 (build 6230, Wine):**
+  the run exited 0 and wrote exactly one report (`.htm` + four PNGs)
+  under `Report=.\report\NAME`. No second-phase report appeared, and it
+  is unclear which phase was lost. The helper now warns about
+  `ForwardMode` ≠ 0 before launch.
 - **`Report=` must be set or nothing is written.** Without `Report=`,
-  MT5 saves no test report at all (`tester` always forces one).
+  MT5 saves no test report at all (`tester` warns when it is missing but
+  no longer forces it into a copy).
 - **Optimization + forward does write two files:** `NAME.xml` +
   `NAME.forward.xml` (or `ReportOptimizer-<id>.xml` +
   `ReportOptimizer-forward-<id>.xml` when `Report=` is absent). The
@@ -243,14 +269,14 @@ ForwardMode=1
 - **`Optimization=3` (Market Watch) ignores forward testing** in MT5
   ("forward testing disabled due to testing on all Market Watch
   symbols").
-- **`ForwardMode=4` (custom date) was not cleanly verified.** The one
-  attempt ran in a session already affected by the orphan-agent stall
-  above (both mode 1 and mode 4 stalled there), so re-test after a clean
-  terminal restart before relying on custom forward dates.
-- **Forward statistics are not in the backtest report.** The single-test
-  HTML's environment card still shows the FULL `FromDate..ToDate`; its
-  deals/statistics cover the backtest phase only. Do not infer forward
-  performance from that file.
+- **`ForwardMode=4` (custom date) runs but yields one report.** Verified
+  2026-12-03 (build 6230): exit 0, one `.htm` + four PNGs, no second-phase
+  file. Which phase the report covers is not documented — do not rely on
+  custom forward dates when you need both phases.
+- **Forward statistics may not be in the collected report.** The
+  single-test HTML's environment card shows the FULL `FromDate..ToDate`,
+  while its deals/statistics may cover only one phase. Do not infer
+  forward performance from that file.
 
 ### If you need forward reports anyway
 
@@ -269,14 +295,15 @@ Forward tab from the tester GUI.
 | 2 | Timeout (`--timeout`, default 3600 s); launched terminal killed |
 | 130 | Ctrl-C; launched terminal killed |
 
-`--json` emits `{status, passed, ea, optimization, run_dir, staged_ini,
-journal, tester_journals, journal_key_lines, report, outdir, artifacts,
-elapsed_s}` instead
+`--json` emits `{status, passed, ea, optimization, run_dir, ini,
+report_dir, timestamp, journal, tester_journals, journal_key_lines,
+report, outdir, artifacts, elapsed_s}` instead
 of the parsed text summary (progress messages still precede the JSON).
 `optimization` is the INI mode string. `--no-summary` skips the parser.
-`--dry-run` validates, stages the INI, and prints the command without
-launching.
-Default `-o`: `./tester-report-<EA>-<ts>/`.
+`--dry-run` validates, creates the report directory, and prints the
+command without launching. Default `-o`: `./tester-report-<EA>-<ts>/`.
+The collected report keeps the INI's `Report=` name unless
+`--report-name` renames the copy or `--timestamp` appends `<ts>`.
 
 Summary dispatch:
 - Single-test HTML: `parse_tester_report.py report <report>.htm`.

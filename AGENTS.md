@@ -491,15 +491,19 @@ defaults are kept verbatim with a `; TODO:` comment.
 via `MT5_BASE/terminal64.exe /portable /config:<INI>`: validates the INI
 (required `[Tester]` keys, `UseLocal=1`, `[TesterInputs]` line format
 (5-segment optimizer form or bare `name=value`), `Expert=`
-resolves to an existing `.ex5`), stages a normalized CRLF copy at a
-SPACE-FREE Windows path (`--stage-dir`, default: Wine drive root
-derived from `MT5_BASE`), launches detached **in place** — nothing is
-copied or cloned, the install named by `MT5_BASE` is the runner, so no
+resolves to an existing `.ex5`), uses the INI **in place and unmodified**
+(its Windows path must be SPACE-FREE; there is no staged copy), creates
+the deepest subdirectory of a relative `Report=` value under the terminal
+working directory before launch, launches detached **in place** — nothing
+is copied or cloned, the install named by `MT5_BASE` is the runner, so no
 GUI terminal may be running on it — polls process
 exit + UTF-16LE journal (only `logs/YYYYMMDD.log` bytes appended after
 launch) + report
 file, copies the report artifacts to `-o OUTDIR`, and prints the
-summary. Optimization mode is controlled by `Optimization=` in the INI
+summary. The collected report keeps the INI's `Report=` name by default;
+`--timestamp` appends the run timestamp to the copy and retargets the
+HTML's PNG `src` references (MT5's `.htm` points at sibling PNGs by bare
+relative name). Optimization mode is controlled by `Optimization=` in the INI
 (0=single, 1=Grid, 2=genetic, 3=Market Watch); output format differs:
 single test produces HTML+PNGs, optimization produces SpreadsheetML XML.
 Exit: 0 pass, 1 fail, 2 timeout. On timeout/interrupt it also reaps
@@ -509,9 +513,11 @@ before launch.
 
 Forward testing is **not automated** by `tester`. Setting
 `ForwardMode`/`ForwardDate` in the INI is passed through to MT5, but the
-helper only locates/parses the backtest report; a single test writes no
-forward report at all, and an optimization forward XML must be handled
-manually. The observed pitfalls (single-test pass behaviour, cache
+helper only locates/parses one report: with `ForwardMode` ≠ 0 it warns
+up front that both phases will NOT arrive as two reports, and which
+phase the single file covers is not documented (a single test writes no
+forward report at all; an optimization forward XML must be handled
+manually). The observed pitfalls (single-test pass behaviour, cache
 reruns, orphan `metatester64.exe` agents, `ForwardMode=4` stalls) are
 documented in
 `skills/mql5/references/quick-ref-tester-automation.md` §2.1.

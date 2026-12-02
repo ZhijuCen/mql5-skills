@@ -57,12 +57,16 @@ skeleton lists ALL of them.
 
 tester runs a Strategy Tester single test or optimization headlessly
 (Optimization=0: single; 1: complete Grid; 2: genetic; 3: Market Watch).
-It validates and normalizes the INI, stages it at a space-free Windows path,
+It validates the INI, uses it **in place and unmodified** (the
+``/config:`` path must be space-free), creates the deepest directory of
+a relative ``Report=`` value under the terminal working directory,
 launches ``MT5_BASE/terminal64.exe`` in place (nothing is copied or
 cloned — the install named by MT5_BASE is the runner), polls process
 exit + journal + report, copies the report artifacts to -o OUTDIR and
-prints the parsed summary.  Pitfall list
-and observed error strings: references/quick-ref-tester-automation.md.
+prints the parsed summary.  The report keeps its INI name by default;
+``--timestamp`` appends a run timestamp to the collected copy and
+retargets the HTML's PNG references.  Pitfall list and observed error
+strings: references/quick-ref-tester-automation.md.
 """
 
 import argparse
@@ -713,10 +717,13 @@ def cmd_list(args: argparse.Namespace) -> int:
 # references/quick-ref-tester-automation.md):
 #   1. [Tester] Report=<name> writes <name>.htm(l) + PNGs into the
 #      TERMINAL WORKING DIRECTORY (install root for /portable), not
-#      the process CWD / MQL5\Files / the INI's dir.
+#      the process CWD / MQL5\Files / the INI's dir.  A relative
+#      Report= value is resolved against the terminal working directory,
+#      so its deepest subdirectory must exist BEFORE launch.
 #   2. /config:<path> must be a Windows-style ABSOLUTE path and
 #      SPACE-FREE — a quoted path with spaces makes the terminal log
-#      `cannot load config "..."` and boot as a plain GUI.
+#      `cannot load config "..."` and boot as a plain GUI.  The INI is
+#      used in place; no normalized copy is staged.
 #   3. Single-instance lock: the install named by MT5_BASE IS the
 #      runner. Nothing is copied or cloned; close any GUI terminal on
 #      that install before a headless run, or the lock makes the launch
@@ -731,7 +738,9 @@ def cmd_list(args: argparse.Namespace) -> int:
 #      successful test/optimization journal + report file present.
 #      Optimization writes XML rather than HTML + PNGs. Poll, never sleep.
 #   7. Journal logs\YYYYMMDD.log is UTF-16LE — decode before parsing.
-#   8. INI written with CRLF defensively.
+#   8. ForwardMode!=0 does NOT yield two-phase reports here: MT5 splits
+#      the date range, but only one report file is collected, and which
+#      phase it covers is not documented (warned up front).
 # ---------------------------------------------------------------------------
 
 _TESTER_REQUIRED_KEYS = ("Expert", "Symbol", "Period", "FromDate", "ToDate")
@@ -781,16 +790,53 @@ def _posix_to_win(path: Path) -> str:
     return str(path)  # last resort; caller validates
 
 
-def _default_stage_dir() -> Optional[Path]:
-    """Wine drive root derived from MT5_BASE (…/drive_c/… → drive_c).
+def _win_to_posix(win_path: str) -> Optional[Path]:
+    """Map an absolute Windows path from the INI to a host path.
 
-    Matches the proven recipe: stage the INI at the drive root, e.g.
-    ``C:/mts4.ini``.  Returns None if MT5_BASE is not under a drive_X.
+    Used only for an absolute ``[Tester] Report=`` value.  On Wine,
+    ``winepath -u`` handles any drive mapping; on Windows the path is
+    already native.
     """
-    for parent in (MT5_BASE, *MT5_BASE.parents):
-        if re.fullmatch(r"drive_[A-Za-z]", parent.name):
-            return parent
+    if IS_WINDOWS:
+        return Path(win_path)
+    try:
+        r = subprocess.run(
+            ["winepath", "-u", win_path],
+            capture_output=True, text=True, timeout=30,
+        )
+        if r.returncode == 0 and r.stdout.strip():
+            return Path(r.stdout.strip().splitlines()[0])
+    except (OSError, subprocess.TimeoutExpired):
+        pass
     return None
+
+
+def _resolve_report_target(
+    tester: dict[str, str], run_dir: Path
+) -> tuple[Path, str]:
+    """Resolve ``[Tester] Report=`` to (host report dir, file basename).
+
+    A relative value is resolved against *run_dir* — the terminal
+    working directory (pitfall #1) — not the process CWD or the INI's
+    directory.  The directory is NOT created here; the caller does that
+    before launching.  A missing ``Report=`` falls back to *run_dir*
+    with an empty basename (MT5's ``ReportTester-*`` fallback).
+    """
+    raw = (tester.get("Report") or "").strip().strip('"')
+    if not raw:
+        return run_dir, ""
+    norm = raw.replace("\\", "/")
+    base = norm.rsplit("/", 1)[-1]
+    if re.match(r"^[A-Za-z]:/", norm) or norm.startswith("/"):
+        abs_dir = norm.rsplit("/", 1)[0] if "/" in norm else norm
+        host = _win_to_posix(abs_dir)
+        if host is not None:
+            return host, base
+        print(f"Warn: cannot map absolute Report dir {abs_dir!r} to a host path; "
+              "searching the terminal working directory instead")
+        return run_dir, base
+    rel_dir = Path(norm).parent
+    return (run_dir / rel_dir) if str(rel_dir) != "." else run_dir, base
 
 
 def _parse_ini_sections(text: str) -> dict[str, dict[str, str]]:
@@ -817,7 +863,7 @@ def _read_ini_text(path: Path) -> str:
     The MT5 GUI exports configs as UTF-16LE + BOM while this helper
     historically decoded UTF-8 only, so a native export failed with
     ``no [Tester] section found``.  Both encodings are accepted on
-    read; the staged copy is always written as UTF-8.
+    read, and the original file is passed to MT5 untouched.
     """
     raw = path.read_bytes()
     if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
@@ -898,7 +944,35 @@ def _validate_tester_ini(
             "silently never starts; set UseLocal=1"
         )
     elif "UseLocal" not in tester:
-        warnings.append("  [Tester] UseLocal missing — will be set to 1 in the staged copy")
+        warnings.append(
+            "  [Tester] UseLocal missing — add UseLocal=1 to the INI, or the "
+            "run may never spawn a local agent (the INI is used as-is)"
+        )
+    if "ReplaceReport" not in tester:
+        warnings.append(
+            "  [Tester] ReplaceReport missing — an existing report of the same "
+            "name may not be overwritten; add ReplaceReport=1 to the INI"
+        )
+    if "ShutdownTerminal" not in tester:
+        warnings.append(
+            "  [Tester] ShutdownTerminal missing — the terminal may stay open "
+            "after the test and the helper waits for --timeout; add "
+            "ShutdownTerminal=1 to the INI"
+        )
+    if not tester.get("Report"):
+        warnings.append(
+            "  [Tester] Report missing — MT5 may save no report at all; add "
+            "Report=<base name> to the INI"
+        )
+    forward = (tester.get("ForwardMode") or "0").strip()
+    if forward not in ("", "0"):
+        warnings.append(
+            f"  [Tester] ForwardMode={forward} — you will NOT get both phases as "
+            "two reports: MT5 splits FromDate..ToDate and the helper collects a "
+            "single report file. Which phase that file describes is not "
+            "documented (observed runs wrote one report only). Use "
+            "ForwardMode=0 for one unambiguous phase."
+        )
     model = tester.get("Model", "0")
     if model not in MODEL_ENUM:
         errors.append(
@@ -930,58 +1004,61 @@ def _validate_tester_ini(
     return (errors, warnings)
 
 
-def _normalize_tester_ini_text(
-    lines: list[str], report_name: str
-) -> list[str]:
-    """Return normalized INI lines: forced keys + Report= (pitfall #4/#6/#8).
+def _rewrite_html_image_refs(path: Path, rename: dict[str, str]) -> None:
+    """Retarget ``<img src="...">`` references after renaming PNG copies.
 
-    Forces UseLocal=1, ReplaceReport=1, ShutdownTerminal=1 and
-    Report=<report_name> in [Tester]. Missing Model/Optimization default
-    to 0; explicit values and all other settings are kept verbatim.
-    Caller converts to CRLF.
+    MT5's report .htm is UTF-16LE with a BOM and points at its sibling
+    PNGs by bare relative name (``src="NAME-hst.png"`` etc.), so a
+    renamed report copy would show broken graphs unless the HTML is
+    rewritten in place.  The original encoding/BOM is preserved.
     """
-    forced = {
-        "UseLocal": "1",
-        "ReplaceReport": "1",
-        "ShutdownTerminal": "1",
-        "Report": report_name,
-    }
-    defaults = {"Optimization": "0", "Model": "0"}
-    present: set[str] = set()
-    seen: set[str] = set()
-    out: list[str] = []
-    insert_at: Optional[int] = None  # index AFTER the last [Tester] line
-    in_tester = False
-    for raw in lines:
-        s = raw.strip()
-        if s.lower() == "[tester]":
-            in_tester = True
-        elif s.startswith("["):
-            in_tester = False
-        if in_tester and "=" in s and not s.startswith(";"):
-            key = s.partition("=")[0].strip()
-            present.add(key)
-            if key in forced:
-                if key not in seen:
-                    seen.add(key)
-                    out.append(f"{key}={forced[key]}")
-                insert_at = len(out)
+    raw = path.read_bytes()
+    if raw[:2] == b"\xff\xfe":
+        text = raw[2:].decode("utf-16-le", errors="replace")
+        enc, bom = "utf-16-le", b"\xff\xfe"
+    elif raw[:2] == b"\xfe\xff":
+        text = raw[2:].decode("utf-16-be", errors="replace")
+        enc, bom = "utf-16-be", b"\xfe\xff"
+    else:
+        text = raw.decode("utf-8-sig", errors="replace")
+        enc = "utf-8"
+        bom = b"\xef\xbb\xbf" if raw[:3] == b"\xef\xbb\xbf" else b""
+    changed = False
+    for old, new in rename.items():
+        if old in text:
+            text = text.replace(old, new)
+            changed = True
+    if changed:
+        path.write_bytes(bom + text.encode(enc))
+
+
+def _collect_report(
+    report: Path, outdir: Path, stem: str, *, optimization: bool
+) -> tuple[Path, list[str]]:
+    """Copy *report* (+ its PNG siblings) into *outdir*; return (dest, files).
+
+    *stem* is the collected base name — normally the report's own stem,
+    so the INI's ``Report=`` name is preserved.  MT5 writes the PNGs next
+    to the report and the .htm references them by bare relative name, so
+    a renamed copy renames the PNGs too and retargets the HTML.
+    """
+    outdir.mkdir(parents=True, exist_ok=True)
+    dest = outdir / f"{stem}{report.suffix}"
+    shutil.copy2(report, dest)
+    artifacts = [str(dest)]
+    if not optimization:
+        rename_map: dict[str, str] = {}
+        for suf in _REPORT_PNG_SUFFIXES:
+            src = report.parent / f"{report.stem}{suf}"
+            if not src.is_file():
                 continue
-        out.append(raw.rstrip("\r\n"))
-        if in_tester:
-            insert_at = len(out)
-    # Avoid inheriting a previous runner's optimization/model.
-    forced.update({k: v for k, v in defaults.items() if k not in present})
-    # Insert forced keys that were missing entirely (right after [Tester])
-    missing = [k for k in forced if k not in seen]
-    if missing:
-        if insert_at is None:
-            out.append("[Tester]")
-            insert_at = len(out)
-        for k in missing:
-            out.insert(insert_at, f"{k}={forced[k]}")
-            insert_at += 1
-    return out
+            new_name = f"{stem}{src.name[len(report.stem):]}"
+            shutil.copy2(src, outdir / new_name)
+            artifacts.append(str(outdir / new_name))
+            rename_map[src.name] = new_name
+        if report.suffix.lower() in (".htm", ".html") and stem != report.stem:
+            _rewrite_html_image_refs(dest, rename_map)
+    return dest, artifacts
 
 
 def _read_maybe_utf16(path: Path) -> str:
@@ -1053,12 +1130,20 @@ def _journal_key_lines(text: str) -> list[str]:
 
 
 def _locate_report(
-    run_dir: Path, report_name: str, since: float, *, optimization: bool = False
+    run_dir: Path,
+    report_dir: Path,
+    report_name: str,
+    since: float,
+    *,
+    optimization: bool = False,
 ) -> Optional[Path]:
-    """Find HTML (single test) or XML (optimization) in the run root.
+    """Find HTML (single test) or XML (optimization) for this run.
 
-    Prefer the Report= stem, then MT5's ReportTester-/ReportOptimizer-
-    fallback; never collect an unrelated file or a forward report.
+    *report_dir* is where ``[Tester] Report=`` puts the file (the
+    terminal working directory by default, or a subdirectory of it —
+    pitfall #1).  Prefer the Report= stem, then MT5's
+    ReportTester-/ReportOptimizer- fallback; never collect an unrelated
+    file or a forward report.
     """
     def _newer(p: Path) -> bool:
         try:
@@ -1066,15 +1151,29 @@ def _locate_report(
         except OSError:
             return False
 
-    suffixes = {".xml"} if optimization else {".htm", ".html"}
-    stem = re.sub(r"\.(?:xml|html?)$", "", report_name, flags=re.IGNORECASE)
-    cands = [p for p in run_dir.iterdir()
-             if p.is_file() and p.suffix.lower() in suffixes and _newer(p)]
-    named = [p for p in cands if p.stem == stem]
-    prefix = "ReportOptimizer-" if optimization else "ReportTester-"
-    pool = named or [p for p in cands if p.stem.lower().startswith(prefix.lower())
-                     and not p.stem.lower().endswith('.forward')]
-    return max(pool, key=lambda p: p.stat().st_mtime) if pool else None
+    def _search(directory: Path) -> Optional[Path]:
+        if not directory.is_dir():
+            return None
+        suffixes = {".xml"} if optimization else {".htm", ".html"}
+        stem = re.sub(r"\.(?:xml|html?)$", "", report_name, flags=re.IGNORECASE)
+        cands = [p for p in directory.iterdir()
+                 if p.is_file() and p.suffix.lower() in suffixes and _newer(p)]
+        named = [p for p in cands if p.stem == stem]
+        prefix = "ReportOptimizer-" if optimization else "ReportTester-"
+        pool = named or [
+            p for p in cands
+            if p.stem.lower().startswith(prefix.lower())
+            and not p.stem.lower().endswith(".forward")
+            and "-forward-" not in p.stem.lower()
+        ]
+        return max(pool, key=lambda p: p.stat().st_mtime) if pool else None
+
+    found = _search(report_dir)
+    if found is None and report_dir != run_dir:
+        # Defensive: a Report= subdirectory was expected, but MT5 wrote
+        # into the working directory anyway.
+        found = _search(run_dir)
+    return found
 
 
 def _kill_tester_agents() -> None:
@@ -1119,7 +1218,7 @@ def _kill_tree(popen: subprocess.Popen) -> None:
 
 
 def cmd_tester(args: argparse.Namespace) -> int:
-    """Headless test/optimization: validate → stage → launch → poll → collect."""
+    """Headless test/optimization: validate → prepare → launch → poll → collect."""
     ini = Path(args.ini).resolve()
     if not ini.is_file():
         print(f"Error: INI not found: {ini}")
@@ -1141,7 +1240,6 @@ def cmd_tester(args: argparse.Namespace) -> int:
     expert_rel = tester["Expert"].replace("\\", "/")
     ea_stem = Path(expert_rel).stem
     ts = time.strftime("%Y%m%d-%H%M%S")
-    report_name = args.report_name or f"{ea_stem}-{ts}"
 
     # --- runner: the MT5 install named by MT5_BASE (no copy) ------------
     # The install IS the runner: nothing is cloned or copied.  Its paths
@@ -1156,37 +1254,34 @@ def cmd_tester(args: argparse.Namespace) -> int:
         print("  Check MT5_BASE in the project-root `.env`.")
         return 1
 
-    # --- stage the normalized INI at a space-free Windows path -----------
-    stage_dir = Path(args.stage_dir).resolve() if args.stage_dir else _default_stage_dir()
-    if stage_dir is None:
-        print(
-            "Error: cannot derive a stage directory (MT5_BASE is not under a "
-            "Wine drive_X). Pass --stage-dir DIR pointing inside the Wine "
-            "C: drive, e.g. <prefix>/drive_c/tmp"
-        )
+    # --- use the original INI in place, unmodified ----------------------
+    # No normalized copy is staged: the INI's own Report= (and every other
+    # key) is what MT5 sees.  /config: still needs a Windows-style ABSOLUTE
+    # SPACE-FREE path (pitfall #2) — that constraint now applies to the
+    # caller's INI location.
+    report_dir, report_base = _resolve_report_target(tester, run_dir)
+    try:
+        report_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        print(f"Error: cannot create report directory {report_dir}: {e}")
         return 1
-    stage_dir.mkdir(parents=True, exist_ok=True)
-    staged = stage_dir / f"tester-{ea_stem.replace(' ', '_')}-{ts}.ini"
-    norm_lines = _normalize_tester_ini_text(
-        text.splitlines(), report_name
-    )
-    staged.write_bytes(("\r\n".join(norm_lines) + "\r\n").encode("utf-8"))
-    win_cfg = _posix_to_win(staged)
+    print(f"INI (used in place, unmodified): {ini}")
+    if report_dir != run_dir:
+        print(f"Report dir (pitfall #1): {report_dir}")
+    win_cfg = _posix_to_win(ini)
     if " " in win_cfg:
         print(
-            f"Error: staged config path contains spaces: {win_cfg}\n"
+            f"Error: INI path contains spaces: {win_cfg}\n"
             "  MT5 cannot load a /config: path with spaces even when quoted "
-            "(pitfall #2). Re-run with --stage-dir pointing at a space-free "
-            "location inside a Wine drive, e.g. <prefix>/drive_c"
+            "(pitfall #2). Move the INI to a space-free directory and re-run."
         )
         return 1
-    print(f"Staged INI: {staged}  (as {win_cfg})")
 
     # --- launch command ---------------------------------------------------
     cmd = [str(terminal)] if IS_WINDOWS else ["wine", str(terminal)]
     cmd += ["/portable", f"/config:{win_cfg}"]
     print(f"Launch: {' '.join(cmd)}")
-    print(f"Working dir (report lands here, pitfall #1): {run_dir}")
+    print(f"Working dir (pitfall #1): {run_dir}")
     if args.dry_run:
         print("Dry run — stopping before launch.")
         return 0
@@ -1297,27 +1392,34 @@ def cmd_tester(args: argparse.Namespace) -> int:
     else:
         passed = any('last test passed with result "successfully finished"' in ln
                      for ln in key_lines)
-    report = _locate_report(run_dir, report_name, t_launch, optimization=optimization)
+    report = _locate_report(
+        run_dir, report_dir, report_base, t_launch, optimization=optimization
+    )
 
     outdir = (
         Path(args.out).resolve() if args.out
         else Path.cwd() / f"tester-report-{ea_stem}-{ts}"
     )
     artifacts: list[str] = []
+    dest_report: Optional[Path] = None
     if report is not None:
-        outdir.mkdir(parents=True, exist_ok=True)
-        to_copy = [report] + [
-            p for suf in _REPORT_PNG_SUFFIXES
-            for p in [run_dir / f"{report.stem}{suf}"] if not optimization and p.is_file()
-        ]
-        for p in to_copy:
-            dest = outdir / p.name
-            shutil.copy2(p, dest)
-            artifacts.append(str(dest))
-        print(f"\nReport: {report.name} → {outdir}")
+        # Report name: the INI's own name unless --report-name/--timestamp
+        # asks for a different collected copy.  The INI itself is never
+        # modified, so MT5 keeps writing <Report= name> in its directory.
+        collect_stem = re.sub(
+            r"\.(?:xml|html?)$", "",
+            Path(args.report_name).name if args.report_name else report.stem,
+            flags=re.IGNORECASE,
+        )
+        if args.timestamp:
+            collect_stem = f"{collect_stem}-{ts}"
+        dest_report, artifacts = _collect_report(
+            report, outdir, collect_stem, optimization=optimization
+        )
+        print(f"\nReport: {report.name} → {dest_report}")
     elif status == "exited":
         print(
-            f"\nError: no report found in {run_dir} newer than launch "
+            f"\nError: no report found in {report_dir} newer than launch "
             f"(pitfall #1 — Report= lands in the terminal working dir)"
         )
 
@@ -1328,7 +1430,9 @@ def cmd_tester(args: argparse.Namespace) -> int:
             "ea": expert_rel,
             "optimization": optimization_mode,
             "run_dir": str(run_dir),
-            "staged_ini": str(staged),
+            "ini": str(ini),
+            "report_dir": str(report_dir),
+            "timestamp": args.timestamp,
             "journal": str(journal_path) if journal_path else None,
             "journal_key_lines": key_lines,
             "tester_journals": tester_journals,
@@ -1337,23 +1441,23 @@ def cmd_tester(args: argparse.Namespace) -> int:
             "artifacts": artifacts,
             "elapsed_s": round(time.time() - t_launch, 1),
         }, indent=2))
-    elif passed and artifacts and not args.no_summary:
+    elif passed and artifacts and dest_report is not None and not args.no_summary:
         # XML optimization vs HTML single-test summary (same interpreter).
         parser = Path(__file__).with_name(
             "parse_optimizer_report.py" if optimization else "parse_tester_report.py"
         )
         try:
             r = subprocess.run(
-                [sys.executable, str(parser), "report", str(outdir / report.name)],
+                [sys.executable, str(parser), "report", str(dest_report)],
                 timeout=120,
             )
             if r.returncode != 0:
                 print(
                     "\nWarn: summary parser failed — open the report manually: "
-                    f"{outdir / report.name}"
+                    f"{dest_report}"
                 )
         except (OSError, subprocess.TimeoutExpired):
-            print(f"\nNote: parse the report with: {parser.name} report {outdir / report.name}")
+            print(f"\nNote: parse the report with: {parser.name} report {dest_report}")
 
     if status == "timeout":
         return 2
@@ -1639,18 +1743,19 @@ def main(argv: Optional[list[str]] = None) -> int:
         "tester",
         help="Headless single test or Grid optimization via INI: terminal64.exe /portable /config:<INI>",
     )
-    bt.add_argument("ini", help="Tester config .ini (format: references/quick-ref-tester-automation.md)")
-    bt.add_argument("--stage-dir", metavar="DIR",
-                    help="Dir to stage the normalized INI (default: Wine drive root derived "
-                         "from MT5_BASE, e.g. drive_c → C:\\). Must yield a SPACE-FREE "
-                         "Windows path (pitfall #2)")
+    bt.add_argument("ini", help="Tester config .ini (used in place, unmodified; "
+                                "see references/quick-ref-tester-automation.md)")
+    bt.add_argument("--timestamp", action="store_true",
+                    help="Append the run timestamp to the collected report copy "
+                         "(default: keep the INI's Report= name; the INI is never modified)")
     bt.add_argument("-o", "--out", metavar="DIR",
                     help="Dir to receive single-test HTML + PNGs or optimization XML "
                          "(default: ./tester-report-<EA>-<ts>)")
-    bt.add_argument("--report-name", help="Override [Tester] Report= base name")
+    bt.add_argument("--report-name",
+                    help="Rename the collected report copy (does not modify the INI)")
     bt.add_argument("--timeout", type=int, default=3600, help="Seconds (default 3600)")
     bt.add_argument("--dry-run", action="store_true",
-                    help="Validate, stage, prepare, print launch command; do NOT launch")
+                    help="Validate, create the report dir, print launch command; do NOT launch")
     bt.add_argument("--json", action="store_true", help="Emit result as JSON")
     bt.add_argument("--no-summary", action="store_true",
                     help="Skip the single-test/optimization report summary print")
