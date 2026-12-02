@@ -358,6 +358,14 @@ optimization input, regardless of whether its name starts with
 `Inp`. So an EA naming its params `StopLoss` / `TakeProfit` /
 `UseNewsFilter` parses correctly without script changes.
 
+**Forward phase**: a forward-test optimization writes a second XML
+(`ReportOptimizer-forward-<id>.xml`) whose header is
+`Pass, Forward Result, Back Result, Profit, …` — no plain `Result`.
+The parser aliases `Forward Result` → `Result` **in place**, so every
+sub-command (`report`, `analyze`, `outliers`, `failures`) works on the
+backtest and the forward phase file unchanged; the phase-1 value is
+kept as `Back Result`.
+
 ### complex_criterion.py
 
 Computes MT5's Strategy Tester **Complex Criterion**
@@ -494,7 +502,19 @@ file, copies the report artifacts to `-o OUTDIR`, and prints the
 summary. Optimization mode is controlled by `Optimization=` in the INI
 (0=single, 1=Grid, 2=genetic, 3=Market Watch); output format differs:
 single test produces HTML+PNGs, optimization produces SpreadsheetML XML.
-Exit: 0 pass, 1 fail, 2 timeout. `--dry-run` stops before launch.
+Exit: 0 pass, 1 fail, 2 timeout. On timeout/interrupt it also reaps
+orphan `metatester64.exe` agents (`wine taskkill`), which otherwise make
+later runs stall after `automatic testing started`. `--dry-run` stops
+before launch.
+
+Forward testing is **not automated** by `tester`. Setting
+`ForwardMode`/`ForwardDate` in the INI is passed through to MT5, but the
+helper only locates/parses the backtest report; a single test writes no
+forward report at all, and an optimization forward XML must be handled
+manually. The observed pitfalls (single-test pass behaviour, cache
+reruns, orphan `metatester64.exe` agents, `ForwardMode=4` stalls) are
+documented in
+`skills/mql5/references/quick-ref-tester-automation.md` §2.1.
 Pitfall list with observed error strings:
 `skills/mql5/references/quick-ref-tester-automation.md`.
 

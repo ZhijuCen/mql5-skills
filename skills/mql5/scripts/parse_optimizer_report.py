@@ -22,6 +22,15 @@ This script extracts:
                            usually mean a parameter is dead), correlation
                            between trade count and result.
 
+Forward-testing exports use a separate worksheet whose header is
+``Pass, Forward Result, Back Result, Profit, ...`` instead of
+``Pass, Result, Profit, ...``. ``Forward Result`` is the phase-2
+criterion; it is aliased to ``Result`` in place (see ``parse_passes``)
+so every sub-command works on both phase files. A normal (backtest)
+export already has ``Result``, so the alias does not fire and its
+columns are untouched; an export with neither column is left as-is
+(no ``Result`` is fabricated — the analysis paths tolerate its absence).
+
 Sub-commands: report, analyze, outliers, failures.
 
 Usage:
@@ -220,6 +229,16 @@ def parse_passes(soup: BeautifulSoup) -> pd.DataFrame:
         body.append([c.get_text(strip=True) for c in cells])
 
     df = pd.DataFrame(body, columns=headers)
+
+    # Forward-testing export: the phase-2 criterion is "Forward Result"
+    # (phase 1 is "Back Result") and there is no plain "Result" column.
+    # Alias it IN PLACE — appending a new column would put it after the
+    # parameter columns, and _param_cols() treats everything after
+    # "Trades" as an input parameter.  A normal backtest export already
+    # has "Result", so this is a no-op there; with neither column the
+    # frame is left untouched (nothing fabricates a Result).
+    if "Result" not in df.columns and "Forward Result" in df.columns:
+        df.rename(columns={"Forward Result": "Result"}, inplace=True)
 
     # Type inference driven by the first body row's ss:Type.
     for i, col in enumerate(df.columns):

@@ -17,6 +17,11 @@ python scripts/mql5_helper.py tester MyEA.XAUUSD.M15.ini \
     [--stage-dir DIR] [-o OUTDIR] [--timeout 3600]
 ```
 
+`tester` has **no forward-testing option**. Setting `ForwardMode` in the
+INI is passed through to MT5, but the helper only locates and parses the
+backtest report; see §2.1 for what MT5 does and why automatic forward
+extraction is not supported.
+
 `tester` runs the install named by `MT5_BASE` **in place** — no runner
 directory is required, guessed, copied, or cloned (see pitfall #3).
 
@@ -69,8 +74,10 @@ XAUUSD M15 2.4-year real-tick run ≈ 52–59 s.
    `-mfemae.png`, `-holding.png`; optimization produces SpreadsheetML
    **`.xml`**, not HTML. `tester` searches for the appropriate format
    newer than launch, prefers the `Report=` stem, then falls back to
-   `ReportTester-*` / `ReportOptimizer-*`. It copies artifacts to
-   `-o OUTDIR`; `--report-name` controls the report name.
+   `ReportTester-*` / `ReportOptimizer-*`, and copies the artifacts to
+   `-o OUTDIR`; `--report-name` controls the report name. If the INI
+   enables `ForwardMode`, MT5 may write additional forward files that
+   `tester` does **not** collect — see §2.1.
 2. **`/config:` path must be Windows-style ABSOLUTE and SPACE-FREE.**
    Spaces can fail even when shell-quoted; journal:
    `cannot load config "C:\...\runner-headless\.agents-s4.ini" at start`.
@@ -110,7 +117,9 @@ XAUUSD M15 2.4-year real-tick run ≈ 52–59 s.
    message, AND the correct report file. An HTML report from a single
    test is not evidence of an optimization. Launch detached and poll;
    on timeout/interrupt terminate only the launched process group,
-   never broadly kill Wine or other terminals.
+   never broadly kill Wine or other terminals, and then reap any orphan
+   `metatester64.exe` agent (`wine taskkill /F /IM metatester64.exe`) —
+   see §2.1.
 7. **Journal encoding + cumulative day file.** `logs\YYYYMMDD.log` is
    UTF-16LE and appends throughout the day. Capture its byte offset
    **before launch**, then read only newly appended content. Single-test
@@ -121,7 +130,9 @@ XAUUSD M15 2.4-year real-tick run ≈ 52–59 s.
    the terminal journal: `complete optimization started` →
    `optimization finished, total passes N`. The helper snapshots these
    journals before launch too; stopped/cancelled optimization is failure.
-   Config failure: `cannot load config`.
+   Config failure: `cannot load config`. Forward-enabled runs add
+   `forward test from <date> to <date>` / `forward optimization finished`
+   lines — see §2.1.
 8. **INI normalization.** The staged copy uses CRLF and forces
    `UseLocal=1`, `ReplaceReport=1`, `ShutdownTerminal=1`, and `Report=`.
    Explicit `Optimization`/`Model` values are preserved; missing ones
@@ -167,6 +178,87 @@ Optimization=1
 ; Model: 0=generated every tick, 1=M1 OHLC, 2=open prices, 4=real ticks
 Model=1
 ```
+
+## 2.1 Forward testing — what MT5 does and the pitfalls
+
+`tester` does **not** automate forward testing: it has no `--forward`
+flag, and when the INI carries `ForwardMode`/`ForwardDate` it treats the
+run as an ordinary test/optimization and collects only the backtest
+report. The notes below are what was observed on MT5 **build 6230**
+(Wine 11.23), so a forward attempt can be judged before spending time on
+it.
+
+`ForwardMode` splits `FromDate..ToDate` into a backtest phase and a
+forward phase; MT5 runs both in the same launch.
+
+| Value | Meaning | INI note |
+|-------|---------|----------|
+| 0 | Forward disabled | Default; what `init-ini` writes |
+| 1 | Last 1/2 of the date range is forward | `ForwardDate` unused |
+| 2 | Last 1/3 is forward | `ForwardDate` unused |
+| 3 | Last 1/4 is forward | `ForwardDate` unused |
+| 4 | Custom forward start | `ForwardDate=YYYY.MM.DD` required, `FromDate < ForwardDate < ToDate` |
+
+```ini
+ForwardMode=1
+; ForwardMode=4 only:
+; ForwardDate=2026.06.01
+```
+
+### Observed behaviour
+
+- **Single test (`Optimization=0`): both passes run, only the backtest
+  report is written.** The tester journal and `tester/cache/` show
+  `*.back.tst` + `*.forward.tst`, and the journal logs two passes, but
+  the only file saved is `NAME.htm` (backtest). There is no
+  `NAME.forward.htm` and no forward PNG set. `ReportTester-forward-<id>.html`
+  only appears if the Forward tab was saved manually from the GUI — it
+  is not a CLI artifact.
+- **`Report=` must be set or nothing is written.** Without `Report=`,
+  MT5 saves no test report at all (`tester` always forces one).
+- **Optimization + forward does write two files:** `NAME.xml` +
+  `NAME.forward.xml` (or `ReportOptimizer-<id>.xml` +
+  `ReportOptimizer-forward-<id>.xml` when `Report=` is absent). The
+  forward XML is a separate worksheet with columns
+  `Pass, Forward Result, Back Result, Profit, …` — there is **no plain
+  `Result` column**. `parse_optimizer_report.py` and
+  `complex_criterion.py` alias `Forward Result` → `Result` in place, so
+  their sub-commands work on the forward file too; the backtest file
+  (plain `Result`) is unaffected. `tester` still collects only the
+  backtest XML, so the forward file must be handled manually.
+- **Optimization cache can silently skip the forward phase.** Re-running
+  the same date range/inputs after a forward run can finish in ~1 s
+  ("optimization done in 0 minutes 00 seconds") and produce only the
+  backtest XML — the passes were loaded from `tester/cache`. Clear the
+  matching `tester/cache/*.opt` / `*.tst` entries before a run that is
+  supposed to exercise the forward phase.
+- **Killed runs poison later runs.** If a run is interrupted (Ctrl-C,
+  `timeout`, killing `terminal64.exe`), the Windows test agent
+  `metatester64.exe` often survives because wineserver owns it. The next
+  runs then stop at `automatic testing started`, never log
+  `last test passed`, and write no report. Reap it before retrying:
+  `wine taskkill /F /IM metatester64.exe` (the bundled `tester` does this
+  on its own timeout/interrupt path; restarting the terminal GUI once
+  also clears the state).
+- **`Optimization=3` (Market Watch) ignores forward testing** in MT5
+  ("forward testing disabled due to testing on all Market Watch
+  symbols").
+- **`ForwardMode=4` (custom date) was not cleanly verified.** The one
+  attempt ran in a session already affected by the orphan-agent stall
+  above (both mode 1 and mode 4 stalled there), so re-test after a clean
+  terminal restart before relying on custom forward dates.
+- **Forward statistics are not in the backtest report.** The single-test
+  HTML's environment card still shows the FULL `FromDate..ToDate`; its
+  deals/statistics cover the backtest phase only. Do not infer forward
+  performance from that file.
+
+### If you need forward reports anyway
+
+Generate them outside `tester`: run MT5 yourself with `Report=` set and
+`ForwardMode=1` (optimization mode when you need the forward XML), then
+locate the files in the install root / `-o` directory. For a single test,
+the forward phase has no report file; use optimization mode or save the
+Forward tab from the tester GUI.
 
 ## 3. `tester` exit codes and outputs
 

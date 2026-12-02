@@ -1077,20 +1077,45 @@ def _locate_report(
     return max(pool, key=lambda p: p.stat().st_mtime) if pool else None
 
 
+def _kill_tester_agents() -> None:
+    """Kill orphan ``metatester64.exe`` agents left by a killed terminal.
+
+    On Wine the Windows test agent is spawned through wineserver, so
+    ``killpg`` on the wine client does NOT reap it.  A surviving agent
+    keeps the tester IPC busy and makes later runs stop at
+    ``automatic testing started`` without saving a report (observed
+    build 6230).  This helper only runs with no GUI terminal on the
+    install, so killing all agents in the prefix is safe here.
+    """
+    cmd = (["taskkill", "/F", "/IM", "metatester64.exe"]
+           if IS_WINDOWS
+           else ["wine", "taskkill", "/F", "/IM", "metatester64.exe"])
+    try:
+        subprocess.run(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, timeout=20,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def _kill_tree(popen: subprocess.Popen) -> None:
     """Terminate the detached terminal process group (POSIX: killpg)."""
     if IS_WINDOWS:
         popen.terminate()
+        _kill_tester_agents()
         return
     try:
         os.killpg(os.getpgid(popen.pid), signal.SIGTERM)
     except (ProcessLookupError, PermissionError):
+        _kill_tester_agents()
         return
     time.sleep(3)
     try:
         os.killpg(os.getpgid(popen.pid), signal.SIGKILL)
     except (ProcessLookupError, PermissionError):
         pass
+    _kill_tester_agents()
 
 
 def cmd_tester(args: argparse.Namespace) -> int:

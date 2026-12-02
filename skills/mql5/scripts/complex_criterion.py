@@ -188,6 +188,16 @@ def read_optimizer_xml(path: Path) -> tuple[list[str], list[dict]]:
             data = cell.find(_SS + "Data")
             rec[name] = None if data is None else data.text
         out.append(rec)
+    # Forward-phase optimizer export: the phase-2 criterion is "Forward
+    # Result" (phase 1 is "Back Result") and there is no plain "Result".
+    # Alias it so the same metric code path serves both phase files.
+    # A normal backtest export has "Result", so this is a no-op there;
+    # with neither column the table is left untouched (cmd_validate then
+    # reports the file as not an optimization export, as before).
+    if "Result" not in header and "Forward Result" in header:
+        header = ["Result" if h == "Forward Result" else h for h in header]
+        out = [{("Result" if k == "Forward Result" else k): v
+                for k, v in rec.items()} for rec in out]
     return header, out
 
 
