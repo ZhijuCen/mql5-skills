@@ -3,7 +3,8 @@
 Companion to `quick-ref-tester-automation.md` §2. MQL5 `enum` inputs are
 serialized as **integers** in `[TesterInputs]` and in `.set` files. The
 MQL5 identifier (`PERIOD_H1`) and the short name (`H1`) are **not**
-interchangeable with that integer.
+interchangeable with that integer. `color` inputs are integers too, with
+their own packing — see §2b.
 
 ## 1. The timeframe trap — read this first
 
@@ -103,9 +104,10 @@ name=value||start||step||stop||Y|N
 - MT5's own export may write `value||0||0||last_member||N`; the first
   field is what matters for a single test.
 
-`init-ini` writes enum identifiers verbatim and adds a
-`; TODO: ... replace with the numeric enum/datetime value` comment.
-Those lines are **not ready to run** until the identifier is replaced.
+`init-ini` resolves `color` defaults to their decimal integer (see
+§2b) and writes enum identifiers verbatim with a
+`; TODO: ... replace it with the numeric ... value` comment. A TODO
+line is **not ready to run** until the identifier is replaced.
 
 ### Before / after
 
@@ -133,6 +135,38 @@ InpPrice=1||1||0||1||N
 
 Comments must be on their own lines: an inline `; ...` after a value
 becomes part of the value in MT5's INI parser.
+
+## 2b. Colors — a decimal `0x00BBGGRR` integer
+
+A `color` input is serialized like an enum: `[TesterInputs]`/`.set`
+want the **decimal integer** of MQL5's 0x00BBGGRR packing. MT5's INI
+parser accepts *only* that form. `clrRed`, `0x0000FF` and
+`C'255,0,0'` are all read as **0 (black) with no error**, so a
+literal passed through verbatim silently runs the test with the wrong
+colour (verified on build 6230: every non-decimal form arrived as 0).
+
+| MQL5 source form | Color integer | `[TesterInputs]` value |
+|------------------|--------------:|------------------------|
+| `clrRed` | 255 | `255` |
+| `clrGreen` | 32768 | `32768` |
+| `clrBlue` | 16711680 | `16711680` |
+| `clrDodgerBlue` | 16748574 | `16748574` |
+| `C'0,128,255'` | 16744448 | `16744448` |
+| `C'0x00,0x00,0xFF'` | 16711680 | `16711680` |
+| `0x0000FF` | 255 | `255` |
+| `(color)0x14FF39` | 1376057 | `1376057` |
+| `clrNONE` | -1 | `-1` |
+
+Packing: `value = R + G*256 + B*65536`. This is **BGR order**, the
+reverse of how the RGB hex reads: `clrRed` is `0x0000FF` in MQL5
+source, not `0xFF0000`. The named constants are the 137 MetaEditor
+"Web colors" — identical to the CSS3 palette under this packing.
+`clrNONE` is `-1` (`0xFFFFFFFF`), not a web color.
+
+`init-ini` resolves all four literal forms (name, `C'...'`, hex,
+decimal) plus a leading `(color)` cast, and emits the decimal integer.
+An expression it cannot resolve (e.g. `clrRed|clrBlue`) is kept
+verbatim with a `; TODO:` comment.
 
 ## 3. Indicator-input enums
 
@@ -357,9 +391,12 @@ Before launching a `.ini`/`.set`:
 5. **Identifiers.** Search for `PERIOD_`, `MODE_`, `PRICE_`, `ORDER_`,
    `DEAL_`, `TRADE_ACTION_` in the numeric fields. Any remaining
    identifier is a `TODO`, not a value.
-6. **Dry run.** `python skills/mql5/scripts/mql5_helper.py tester INI
+6. **Colors.** Confirm every `color` value is a plain decimal integer.
+   `clr*`, `0x...` and `C'...'` are read as **0**, so grep for `clr`,
+   `0x` and `C'` in `[TesterInputs]`/`.set` (see §2b).
+7. **Dry run.** `python skills/mql5/scripts/mql5_helper.py tester INI
    --dry-run` validates required keys and the `.ex5`, but it does
-   **not** validate enum values — do steps 1–5 manually.
+   **not** validate enum/color values — do steps 1–6 manually.
 
 ### Verify a candidate value against the installed build
 
@@ -410,6 +447,10 @@ config file.
   — symbol trade mode / execution values.
 - `book/01-basis/0024-basis-builtin-types-enums.md`
   — order types and day-of-week values.
+- `docs/00-basis/0011-basis-types-integer-color.md`,
+  `book/01-basis/0023-basis-builtin-types-colors.md`,
+  `docs/01-constants/0144-constants-objectconstants-webcolors.md`
+  — color literal forms, 0x00BBGGRR packing and the Web-color names.
 
 Trade enum integers were cross-checked against a live `Print` of the
 enum members (`TRADE_ACTION_*`, `DEAL_ENTRY_*`) and the official

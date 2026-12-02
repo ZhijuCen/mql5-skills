@@ -484,8 +484,10 @@ optimized) are emitted as a BARE `name=value`, the MT5-native form
 are listed — omitted ones fall back to the expert's last-used value if
 it ran before, else to the compiled source default (history-dependent).
 `--symbol/--period/--from/--to/--model/…` fill the `[Tester]` card;
-`--json` prints the parsed inputs; unresolvable enum/datetime
-defaults are kept verbatim with a `; TODO:` comment.
+`--json` prints the parsed inputs; `color` defaults are resolved from
+every MQL5 literal form (named constant, `C'…'`, hex, decimal) to the
+decimal 0x00BBGGRR integer the INI parser requires; unresolvable
+enum/datetime defaults are kept verbatim with a `; TODO:` comment.
 
 **tester** runs a headless single Strategy Tester test **or Grid/genetic optimization**
 via `MT5_BASE/terminal64.exe /portable /config:<INI>`: validates the INI

@@ -32,9 +32,13 @@ directory is required, guessed, copied, or cloned (see pitfall #3).
 
 `init-ini` defaults to `Optimization=0`; change that **in the INI** to
 select optimization. `--json` prints parsed inputs instead of writing;
-enum/datetime identifiers unresolved from source are kept verbatim with
-`; TODO:` comments — replace them with numeric values before running.
-`--expert PATH` overrides `Expert=` (default `<stem>.ex5`).
+`color` defaults are emitted as the decimal 0x00BBGGRR integer MT5's INI
+parser requires (every literal form: `clrRed`, `C'...'`, `0x...`,
+decimal — a literal would be read as 0, see
+`quick-ref-enum-values.md` §2b). Enum/datetime identifiers unresolved
+from source are kept verbatim with `; TODO:` comments — replace them
+with numeric values before running. `--expert PATH` overrides
+`Expert=` (default `<stem>.ex5`).
 
 ## 0. Path resolution (`.env` first, then env vars)
 

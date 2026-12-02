@@ -55,6 +55,15 @@ value when that expert already ran in this instance, else to the
 compiled source default — history-dependent (GIGO trap), so the
 skeleton lists ALL of them.
 
+``color`` defaults are always emitted as their DECIMAL integer
+(0x00BBGGRR packing), resolving every MQL5 literal form — named
+constant (``clrRed`` → 255), colour literal (``C'0,128,255'`` →
+16744448), hex (``0x0000FF`` → 255) and decimal (``255``).  MT5's INI
+parser silently reads a non-decimal color value as 0 (black), so
+passing any literal through verbatim would run the test with the wrong
+colour.  Enum / datetime identifiers that cannot be resolved from
+source are still kept verbatim with a ``; TODO:`` comment.
+
 tester runs a Strategy Tester single test or optimization headlessly
 (Optimization=0: single; 1: complete Grid; 2: genetic; 3: Market Watch).
 It validates the INI, uses it **in place and unmodified** (the
@@ -1482,6 +1491,118 @@ _GROUP_RE = re.compile(r'^\s*input\s+group\s+(.+?)\s*$')
 
 _INT_TYPES = {"int", "uint", "long", "ulong", "short", "ushort", "char", "uchar"}
 
+# MQL5 named colors (MetaEditor Help → Web colors), each value being the
+# MQL5 ``color`` integer written as 0x00BBGGRR — the same order MQL5 uses
+# in source (``clrRed`` = 0x0000FF = 255, ``clrBlue`` = 0xFF0000).
+# Verified against MT5 build 6230 by printing (int)clrNAME for all 137
+# names below; every one equals the CSS3 palette.  ``clrNONE`` is -1
+# (0xFFFFFFFF), not a web color, and is added in _COLOR_VALUES.
+_COLOR_BGR_HEX = """
+    AliceBlue=FFF8F0         AntiqueWhite=D7EBFA      Aqua=FFFF00              Aquamarine=D4FF7F
+    Beige=DCF5F5             Bisque=C4E4FF            Black=000000             BlanchedAlmond=CDEBFF
+    Blue=FF0000              BlueViolet=E22B8A        Brown=2A2AA5             BurlyWood=87B8DE
+    CadetBlue=A09E5F         Chartreuse=00FF7F        Chocolate=1E69D2         Coral=507FFF
+    CornflowerBlue=ED9564    Cornsilk=DCF8FF          Crimson=3C14DC           Cyan=FFFF00
+    DarkBlue=8B0000          DarkCyan=8B8B00          DarkGoldenrod=0B86B8     DarkGray=A9A9A9
+    DarkGreen=006400         DarkKhaki=6BB7BD         DarkMagenta=8B008B       DarkOliveGreen=2F6B55
+    DarkOrange=008CFF        DarkOrchid=CC3299        DarkRed=00008B           DarkSalmon=7A96E9
+    DarkSeaGreen=8FBC8F      DarkSlateBlue=8B3D48     DarkSlateGray=4F4F2F     DarkTurquoise=D1CE00
+    DarkViolet=D30094        DeepPink=9314FF          DeepSkyBlue=FFBF00       DimGray=696969
+    DodgerBlue=FF901E        FireBrick=2222B2         ForestGreen=228B22       Fuchsia=FF00FF
+    Gainsboro=DCDCDC         Gold=00D7FF              Goldenrod=20A5DA         Gray=808080
+    Green=008000             GreenYellow=2FFFAD       Honeydew=F0FFF0          HotPink=B469FF
+    IndianRed=5C5CCD         Indigo=82004B            Ivory=F0FFFF             Khaki=8CE6F0
+    Lavender=FAE6E6          LavenderBlush=F5F0FF     LawnGreen=00FC7C         LemonChiffon=CDFAFF
+    LightBlue=E6D8AD         LightCoral=8080F0        LightCyan=FFFFE0         LightGoldenrod=D2FAFA
+    LightGray=D3D3D3         LightGreen=90EE90        LightPink=C1B6FF         LightSalmon=7AA0FF
+    LightSeaGreen=AAB220     LightSkyBlue=FACE87      LightSlateGray=998877    LightSteelBlue=DEC4B0
+    LightYellow=E0FFFF       Lime=00FF00              LimeGreen=32CD32         Linen=E6F0FA
+    Magenta=FF00FF           Maroon=000080            MediumAquamarine=AACD66  MediumBlue=CD0000
+    MediumOrchid=D355BA      MediumPurple=DB7093      MediumSeaGreen=71B33C    MediumSlateBlue=EE687B
+    MediumSpringGreen=9AFA00 MediumTurquoise=CCD148   MediumVioletRed=8515C7   MidnightBlue=701919
+    MintCream=FAFFF5         MistyRose=E1E4FF         Moccasin=B5E4FF          NavajoWhite=ADDEFF
+    Navy=800000              OldLace=E6F5FD           Olive=008080             OliveDrab=238E6B
+    Orange=00A5FF            OrangeRed=0045FF         Orchid=D670DA            PaleGoldenrod=AAE8EE
+    PaleGreen=98FB98         PaleTurquoise=EEEEAF     PaleVioletRed=9370DB     PapayaWhip=D5EFFF
+    PeachPuff=B9DAFF         Peru=3F85CD              Pink=CBC0FF              Plum=DDA0DD
+    PowderBlue=E6E0B0        Purple=800080            Red=0000FF               RosyBrown=8F8FBC
+    RoyalBlue=E16941         SaddleBrown=13458B       Salmon=7280FA            SandyBrown=60A4F4
+    SeaGreen=578B2E          Seashell=EEF5FF          Sienna=2D52A0            Silver=C0C0C0
+    SkyBlue=EBCE87           SlateBlue=CD5A6A         SlateGray=908070         Snow=FAFAFF
+    SpringGreen=7FFF00       SteelBlue=B48246         Tan=8CB4D2               Teal=808000
+    Thistle=D8BFD8           Tomato=4763FF            Turquoise=D0E040         Violet=EE82EE
+    Wheat=B3DEF5             White=FFFFFF             WhiteSmoke=F5F5F5        Yellow=00FFFF
+    YellowGreen=32CD9A
+"""
+
+
+def _build_color_values() -> dict[str, int]:
+    """Map every ``clr*`` constant to its MQL5 color integer."""
+    out: dict[str, int] = {"clrNONE": -1}
+    for tok in _COLOR_BGR_HEX.split():
+        name, bgr = tok.split("=")
+        out["clr" + name] = int(bgr, 16)
+    return out
+
+
+_COLOR_VALUES = _build_color_values()
+
+
+def _int32(n: int) -> Optional[int]:
+    """Normalize an unsigned 32-bit color to MQL5's signed ``int`` range."""
+    if n < 0:
+        return n if n >= -(1 << 31) else None
+    if n > 0xFFFFFFFF:
+        return None
+    return n - (1 << 32) if n > 0x7FFFFFFF else n
+
+
+def _resolve_color(value: str) -> Optional[int]:
+    """Resolve an MQL5 color literal to the decimal integer an INI/SET wants.
+
+    Accepted forms (all verified against MT5 build 6230):
+
+    * named constant — ``clrRed`` (case-sensitive, 137 names + ``clrNONE``)
+    * colour literal — ``C'255,0,0'`` / ``C'0x00,0x80,0xFF'``
+    * hex integer — ``0x0000FF``
+    * decimal integer — ``255``
+
+    A leading ``(color)`` cast is stripped first, so ``(color)0x14FF39``
+    resolves too. MT5's INI parser accepts **only** the decimal integer
+    for a color input: ``clrRed``, ``0x0000FF`` and ``C'255,0,0'`` are all
+    read as 0 (black) without an error, so every form above is converted
+    here. Returns ``None`` when the value is not one of these forms.
+    """
+    v = value.strip()
+    cast = re.fullmatch(r"\(\s*color\s*\)\s*(.+)", v)
+    if cast:
+        return _resolve_color(cast.group(1))
+    if v in _COLOR_VALUES:
+        return _COLOR_VALUES[v]
+    m = re.fullmatch(r"[Cc]'([^']*)'", v)
+    if m:
+        parts = [p.strip() for p in m.group(1).split(",")]
+        if len(parts) != 3:
+            return None
+        comps: list[int] = []
+        for p in parts:
+            if re.fullmatch(r"0[xX][0-9A-Fa-f]+", p):
+                comps.append(int(p, 16))
+            elif re.fullmatch(r"\d+", p):
+                comps.append(int(p))
+            else:
+                return None
+        if any(c > 255 for c in comps):
+            return None
+        r, g, b = comps
+        return (b << 16) | (g << 8) | r
+    if re.fullmatch(r"[+-]?0[xX][0-9A-Fa-f]+", v):
+        n = int(v, 16)
+        return _int32(n if n >= 0 else n + (1 << 32))
+    if re.fullmatch(r"[+-]?\d+", v):
+        return _int32(int(v))
+    return None
+
 
 def _cut_value(rest: str) -> tuple[str, str]:
     """Split ``value; // comment`` respecting quotes. Returns (value, comment)."""
@@ -1517,8 +1638,11 @@ def _ini_value_step(typ: str, value: str) -> tuple[str, str, bool]:
     """Return (ini_value, step, needs_manual_check) for an input default.
 
     Step convention (SKILL.md §6 / pitfall #5): booleans and enums use
-    step=0 (only start/stop matter); doubles 0.1; ints 1. Enum/color
-    identifiers can't be resolved from source — kept verbatim + flagged.
+    step=0 (only start/stop matter); doubles 0.1; ints 1. A color default
+    is resolved from every MQL5 literal form (name / C'...' / hex /
+    decimal) to the decimal 0x00BBGGRR integer the INI parser requires.
+    Enum identifiers can't be resolved from source — kept verbatim +
+    flagged.
     """
     v = value.strip()
     m = re.fullmatch(r"[Dd]'([^']*)'", v)
@@ -1534,7 +1658,12 @@ def _ini_value_step(typ: str, value: str) -> tuple[str, str, bool]:
         return v, "0.1", not re.fullmatch(r"-?\d+(\.\d+)?", v)
     if t in _INT_TYPES:
         return v, "1", not re.fullmatch(r"-?\d+", v)
-    # enum / color / datetime / other identifiers
+    if t == "color":
+        resolved = _resolve_color(v)
+        if resolved is not None:
+            return str(resolved), "0", False
+        return v, "0", True
+    # enum / datetime / other identifiers
     return v, "0", not re.fullmatch(r"-?\d+", v)
 
 
@@ -1609,6 +1738,9 @@ def cmd_init_ini(args: argparse.Namespace) -> int:
         "; Inputs OMITTED from [TesterInputs] fall back to the expert's",
         "; last-used value if it ran before in this instance, else to the",
         "; compiled source default (GIGO trap), so ALL are listed here.",
+        "; Color inputs are DECIMAL integers: MQL5 packs a color as",
+        "; 0x00BBGGRR, so clrRed=255, clrGreen=32768, C'0,128,255'=16744448.",
+        "; (MT5's INI parser reads clrRed / 0x... / C'...' as 0, silently.)",
         "; To optimize a parameter: set start/step/stop and flip the",
         "; trailing N → Y, then set Optimization=1 for complete Grid.",
         "",
@@ -1656,9 +1788,14 @@ def cmd_init_ini(args: argparse.Namespace) -> int:
             lines.append(f"{inp['name']}={val}||{val}||{step}||{val}||N")
         if inp["todo"]:
             todos += 1
+            if inp["type"].lower() == "color":
+                hint = ("decimal color — 0x00BBGGRR integer, e.g. clrRed=255, "
+                        "clrGreen=32768")
+            else:
+                hint = "numeric enum/datetime value"
             lines.append(
-                f"; TODO: {inp['name']} ({inp['type']}) — value {val!r} is an "
-                "identifier; replace with the numeric enum/datetime value"
+                f"; TODO: {inp['name']} ({inp['type']}) — value {val!r} cannot "
+                f"be resolved; replace it with the {hint}"
             )
         if inp["sinput"]:
             lines.append(
@@ -1670,8 +1807,9 @@ def cmd_init_ini(args: argparse.Namespace) -> int:
     print(f"Inputs parsed: {len(inputs)}  →  {out}")
     if todos:
         print(
-            f"Warn: {todos} value(s) are enum/datetime identifiers — replace "
-            "them with numeric values before running (see TODO comments)"
+            f"Warn: {todos} value(s) are unresolved enum/datetime/color "
+            "literals — replace them with numeric values before running "
+            "(see TODO comments)"
         )
     print("Next: review Symbol/Period/dates/Optimization, then run: mql5_helper.py tester " + str(out))
     return 0
